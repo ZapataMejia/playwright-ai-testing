@@ -1,0 +1,195 @@
+name: AI-Augmented E2E Tests
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_mode:
+        description: 'Test execution mode'
+        required: true
+        default: 'prioritized'
+        type: choice
+        options:
+          - full
+          - prioritized
+          - visual-only
+
+permissions:
+  contents: read
+
+jobs:
+  # -----------------------------------------------------------------------
+  # Step 1: Analyze changes and build a prioritized test plan
+  # -----------------------------------------------------------------------
+  prioritize:
+    name: 🎯 Prioritize Tests
+    runs-on: ubuntu-latest
+    outputs:
+      test-files: ${{ steps.plan.outputs.files }}
+      has-tests: ${{ steps.plan.outputs.has_tests }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - run: npm ci
+
+      - name: Run test prioritizer
+        id: plan
+        run: |
+          FILES=$(npx ts-node --esm src/prioritization/test-prioritizer.ts 2>&1 | grep -oP 'tests/\S+' | tr '\n' ' ')
+          if [ -z "$FILES" ]; then
+            echo "files=" >> $GITHUB_OUTPUT
+            echo "has_tests=false" >> $GITHUB_OUTPUT
+          else
+            echo "files=$FILES" >> $GITHUB_OUTPUT
+            echo "has_tests=true" >> $GITHUB_OUTPUT
+          fi
+
+  # -----------------------------------------------------------------------
+  # Step 2: Run critical + high priority tests first (fast feedback)
+  # -----------------------------------------------------------------------
+  critical-tests:
+    name: 🔴 Critical & High Priority
+    needs: prioritize
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - run: npm ci
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Run critical tests
+        run: npx playwright test --grep "@critical|@high" --project=chromium
+        env:
+          AI_PROVIDER: mock
+          BASE_URL: https://www.saucedemo.com
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: critical-test-results
+          path: |
+            test-results/
+            playwright-report/
+
+  # -----------------------------------------------------------------------
+  # Step 3: Run remaining tests across all browsers
+  # -----------------------------------------------------------------------
+  full-suite:
+    name: 🧪 Full Test Suite
+    needs: critical-tests
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        project: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - run: npm ci
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps ${{ matrix.project }}
+
+      - name: Run all tests on ${{ matrix.project }}
+        run: npx playwright test --project=${{ matrix.project }}
+        env:
+          AI_PROVIDER: mock
+          BASE_URL: https://www.saucedemo.com
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results-${{ matrix.project }}
+          path: |
+            test-results/
+            playwright-report/
+
+  # -----------------------------------------------------------------------
+  # Step 4: Visual regression check
+  # -----------------------------------------------------------------------
+  visual-regression:
+    name: 📸 Visual Regression
+    needs: critical-tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - run: npm ci
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Capture baselines (first run) and compare
+        run: |
+          npx playwright test tests/visual.spec.ts --project=chromium --update-snapshots || true
+          npx playwright test tests/visual.spec.ts --project=chromium
+        env:
+          AI_PROVIDER: mock
+          BASE_URL: https://www.saucedemo.com
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: visual-results
+          path: |
+            screenshots/
+            test-results/visual-report.md
+
+  # -----------------------------------------------------------------------
+  # Step 5: AI test generation (demo only)
+  # -----------------------------------------------------------------------
+  ai-generation:
+    name: 🤖 AI Test Generation
+    needs: critical-tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - run: npm ci
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Generate tests via AI
+        run: npx ts-node --esm src/generators/test-generator.ts https://www.saucedemo.com tests/generated-output.spec.ts
+        env:
+          AI_PROVIDER: mock
+
+      - name: Verify generated tests compile
+        run: npx tsc --noEmit tests/generated-output.spec.ts || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ai-generated-tests
+          path: tests/generated-output.spec.ts

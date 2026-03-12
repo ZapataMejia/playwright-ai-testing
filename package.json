@@ -1,0 +1,30 @@
+{
+  "name": "playwright-ai-testing",
+  "version": "1.0.0",
+  "description": "AI-augmented end-to-end test automation framework built on Playwright",
+  "author": "Santiago",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test",
+    "test:headed": "playwright test --headed",
+    "test:ui": "playwright test --ui",
+    "test:prioritized": "npx ts-node --esm src/prioritization/test-prioritizer.ts",
+    "generate": "npx ts-node --esm src/generators/test-generator.ts",
+    "visual:baseline": "playwright test tests/visual.spec.ts --update-snapshots",
+    "visual:compare": "playwright test tests/visual.spec.ts",
+    "lint": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@playwright/test": "^1.49.0",
+    "openai": "^4.73.0",
+    "pixelmatch": "^6.0.0",
+    "pngjs": "^7.0.0",
+    "dotenv": "^16.4.5"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0",
+    "ts-node": "^10.9.2"
+  }
+}
